@@ -1,0 +1,66 @@
+name: Build Aryan
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare app
+        run: |
+          mkdir -p www
+          unzip -o *.zip -d extracted
+          INDEX=$(find extracted -name index.html | head -1)
+          cp -r "$(dirname "$INDEX")"/. www/
+          python3 - << 'PY'
+          import urllib.request, urllib.parse, base64, pathlib
+          def tts(text):
+              url='https://translate.google.com/translate_tts?ie=UTF-8&tl=ar&client=tw-ob&q='+urllib.parse.quote(text)
+              req=urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0'})
+              return base64.b64encode(urllib.request.urlopen(req).read()).decode()
+          good=tts('أحسنت يا آريان')
+          bad=tts('غلط يا آريان، حاول مرة ثانية')
+          p=pathlib.Path('www/index.html')
+          h=p.read_text(encoding='utf-8',errors='ignore')
+          inject=f'''
+          <div style="position:fixed;top:0;left:0;right:0;z-index:99999;background:#0b7285;color:#fff;text-align:center;padding:8px;font-weight:bold;font-size:18px">المطور إيهاب العامري</div>
+          <div style="height:44px"></div>
+          <script>
+          const goodAudio=new Audio("data:audio/mpeg;base64,{good}");
+          const badAudio=new Audio("data:audio/mpeg;base64,{bad}");
+          let lastPlay=0;
+          new MutationObserver(()=>{{
+            const t=document.body.innerText;
+            const now=Date.now();
+            if(now-lastPlay<2500) return;
+            if(t.includes('أحسنت')||t.includes('صحيح')||t.includes('رائع')){{lastPlay=now;goodAudio.currentTime=0;goodAudio.play();}}
+            else if(t.includes('غلط')||t.includes('خطأ')||t.includes('حاول مرة')){{lastPlay=now;badAudio.currentTime=0;badAudio.play();}}
+          }}).observe(document.body,{{childList:true,subtree:true,characterData:true}});
+          </script>
+          <style>canvas{{touch-action:none}}</style>
+          '''
+          h=h.replace('</body>',inject+'</body>') if '</body>' in h else h+inject
+          p.write_text(h,encoding='utf-8')
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Build APK
+        run: |
+          npm init -y
+          npm install @capacitor/core @capacitor/cli @capacitor/android
+          npx cap init "آريان" com.ehab.aryan --web-dir=www
+          npx cap add android
+          npx cap sync android
+          cd android
+          ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Aryan-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
