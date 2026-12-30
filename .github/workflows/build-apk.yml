@@ -35,6 +35,167 @@ jobs:
           npx cap init "آريان" com.ehab.aryan --web-dir=www
           npx cap add android
           npx cap sync android
+          python3 - <<'PY'
+          from pathlib import Path
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          text = manifest.read_text()
+          marker = "<manifest "
+          start = text.index(marker)
+          end = text.index(">", start) + 1
+          query = """
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.TTS_SERVICE" />
+                  </intent>
+              </queries>"""
+          manifest.write_text(text[:end] + query + text[end:])
+          PY
+          cat > android/app/src/main/java/com/ehab/aryan/MainActivity.java <<'JAVA'
+          package com.ehab.aryan;
+
+          import android.os.Bundle;
+          import android.webkit.WebView;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              private NativeSpeech nativeSpeech;
+
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  WebView webView = getBridge().getWebView();
+                  nativeSpeech = new NativeSpeech(this, webView);
+                  webView.addJavascriptInterface(nativeSpeech, "NativeSpeech");
+                  webView.reload();
+              }
+
+              @Override
+              protected void onDestroy() {
+                  if (nativeSpeech != null) {
+                      nativeSpeech.shutdown();
+                  }
+                  super.onDestroy();
+              }
+          }
+          JAVA
+          cat > android/app/src/main/java/com/ehab/aryan/NativeSpeech.java <<'JAVA'
+          package com.ehab.aryan;
+
+          import android.content.Context;
+          import android.speech.tts.TextToSpeech;
+          import android.speech.tts.UtteranceProgressListener;
+          import android.webkit.WebView;
+          import java.util.Locale;
+
+          public final class NativeSpeech implements TextToSpeech.OnInitListener {
+              private final WebView webView;
+              private TextToSpeech textToSpeech;
+              private boolean ready;
+              private Request pending;
+
+              NativeSpeech(Context context, WebView webView) {
+                  this.webView = webView;
+                  textToSpeech = new TextToSpeech(context.getApplicationContext(), this);
+              }
+
+              @Override
+              public synchronized void onInit(int status) {
+                  ready = status == TextToSpeech.SUCCESS;
+                  if (!ready || textToSpeech == null) {
+                      return;
+                  }
+                  textToSpeech.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                      @Override
+                      public void onStart(String id) {}
+
+                      @Override
+                      public void onDone(String id) {
+                          finish(id);
+                      }
+
+                      @Override
+                      public void onError(String id) {
+                          finish(id);
+                      }
+                  });
+                  if (pending != null) {
+                      Request request = pending;
+                      pending = null;
+                      speakNow(request);
+                  }
+              }
+
+              @android.webkit.JavascriptInterface
+              public synchronized void speak(String text, String language, float rate, String id) {
+                  Request request = new Request(text, language, rate, id);
+                  if (!ready || textToSpeech == null) {
+                      pending = request;
+                      return;
+                  }
+                  speakNow(request);
+              }
+
+              @android.webkit.JavascriptInterface
+              public synchronized void stop() {
+                  pending = null;
+                  if (textToSpeech != null) {
+                      textToSpeech.stop();
+                  }
+              }
+
+              private void speakNow(Request request) {
+                  Locale locale = Locale.forLanguageTag(request.language);
+                  int languageResult = textToSpeech.setLanguage(locale);
+                  if (languageResult == TextToSpeech.LANG_MISSING_DATA
+                          || languageResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                      textToSpeech.setLanguage(Locale.getDefault());
+                  }
+                  textToSpeech.setSpeechRate(Math.max(0.3f, Math.min(1.5f, request.rate)));
+                  int result = textToSpeech.speak(
+                          request.text,
+                          TextToSpeech.QUEUE_FLUSH,
+                          null,
+                          request.id
+                  );
+                  if (result == TextToSpeech.ERROR) {
+                      finish(request.id);
+                  }
+              }
+
+              private void finish(String id) {
+                  if (id == null || !id.matches("[0-9]+")) {
+                      return;
+                  }
+                  webView.post(() -> webView.evaluateJavascript(
+                          "window.__arianNativeSpeechDone&&window.__arianNativeSpeechDone('" + id + "')",
+                          null
+                  ));
+              }
+
+              synchronized void shutdown() {
+                  pending = null;
+                  if (textToSpeech != null) {
+                      textToSpeech.stop();
+                      textToSpeech.shutdown();
+                      textToSpeech = null;
+                  }
+              }
+
+              private static final class Request {
+                  final String text;
+                  final String language;
+                  final float rate;
+                  final String id;
+
+                  Request(String text, String language, float rate, String id) {
+                      this.text = text == null ? "" : text;
+                      this.language = language == null ? "ar-SA" : language;
+                      this.rate = rate;
+                      this.id = id == null ? "" : id;
+                  }
+              }
+          }
+          JAVA
 
       - name: Build debug APK
         working-directory: android
