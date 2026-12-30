@@ -72,13 +72,28 @@ jobs:
                   time.sleep(2 ** attempt)
           print(f"Bundled reminder audio ({len(audio)} bytes)")
           PY
-          find android/app/src/main/res -type f -path '*/mipmap-*dpi/ic_launcher*.png' -delete
+          find android/app/src/main/res -type f \( -path '*/mipmap-*dpi/ic_launcher*.png' -o -path '*/mipmap-anydpi-v26/ic_launcher*.xml' -o -path '*/drawable*/ic_launcher*.xml' \) -delete
           cp -R android-resources/res/. android/app/src/main/res/
+          test -f android/app/src/main/res/mipmap-mdpi/ic_launcher.png
+          test -f android/app/src/main/res/mipmap-hdpi/ic_launcher.png
+          test -f android/app/src/main/res/mipmap-xhdpi/ic_launcher.png
+          test -f android/app/src/main/res/mipmap-xxhdpi/ic_launcher.png
+          test -f android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+          if find android/app/src/main/res -type f -path '*/mipmap-anydpi-v26/ic_launcher*.xml' -print -quit | grep -q .; then
+            echo "Unexpected adaptive launcher icon resource remains" >&2
+            exit 1
+          fi
           npx cap sync android
           python3 - <<'PY'
           from pathlib import Path
+          import re
           manifest = Path("android/app/src/main/AndroidManifest.xml")
           text = manifest.read_text()
+          text, icon_count = re.subn(r'android:icon="[^"]+"', 'android:icon="@mipmap/ic_launcher"', text, count=1)
+          if icon_count != 1:
+              raise SystemExit("Android manifest has no application icon attribute")
+          if 'android:roundIcon="' in text:
+              text = re.sub(r'android:roundIcon="[^"]+"', 'android:roundIcon="@mipmap/ic_launcher_round"', text, count=1)
           marker = "<manifest "
           start = text.index(marker)
           end = text.index(">", start) + 1
